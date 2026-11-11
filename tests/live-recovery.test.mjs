@@ -1,0 +1,5 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {liveSetup,canRecoverLiveClose} from '../public/live-config.js';
+test('recovery is bounded and never retries quota or permission failures',()=>{assert.equal(canRecoverLiveClose(1007,'CONTENT_TYPE_AUDIO not supported',0),true);assert.equal(canRecoverLiveClose(1007,'CONTENT_TYPE_AUDIO not supported',1),false);assert.equal(canRecoverLiveClose(1011,'You exceeded your current quota',0),false);assert.equal(canRecoverLiveClose(1007,'Malformed message',0),false);assert.equal(canRecoverLiveClose(1000,'',0),false);});
+test('reduced thinking applies only to the tested 2.5 native-audio family',()=>{const native=liveSetup({model:'gemini-2.5-flash-native-audio-preview-12-2025',instruction:'Test',tools:[]});assert.equal(native.generationConfig.thinkingConfig.thinkingBudget,256);assert.deepEqual(native.generationConfig.responseModalities,['AUDIO']);const newer=liveSetup({model:'gemini-3.8-live',instruction:'Test',tools:[]});assert.equal(newer.generationConfig.thinkingConfig,undefined);});

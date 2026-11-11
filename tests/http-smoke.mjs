@@ -1,0 +1,30 @@
+import {spawn} from 'node:child_process';
+import assert from 'node:assert/strict';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {rm} from 'node:fs/promises';
+const dataFile=join(tmpdir(),'kam-smoke-'+randomUUID()+'.json');
+const child=spawn(process.execPath,['server.mjs'],{env:{...process.env,PORT:'3107',KAM_DATA_FILE:dataFile},stdio:['ignore','pipe','inherit']});
+try{
+ await new Promise((resolve,reject)=>{child.stdout.once('data',resolve);child.once('error',reject);setTimeout(()=>reject(Error('Server startup timed out')),5000).unref();});
+ const base='http://127.0.0.1:3107';
+ for(const path of ['/','/app.js','/style.css','/api/config','/api/seller','/api/plans'])assert.equal((await fetch(base+path)).status,200,path);
+ const post=(path,body)=>fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const plan=await (await post('/api/plan/draft',{summary:'Test conversion independently of stock issues',actions:[{title:'Review listing',detail:'Audit listing content',owner:'Seller',due:'Tomorrow',measure:'Gaps documented'},{title:'Review conversion',detail:'Compare equivalent periods',owner:'Seller',due:'Next week',measure:'Conversion compared'}],followup:'2026-11-17',researchIds:[]})).json();
+ const draftDoc=await post('/api/plan/document',{plan});assert.equal(draftDoc.status,200);assert.match(draftDoc.headers.get('content-type'),/wordprocessingml/);assert.equal(Buffer.from(await draftDoc.arrayBuffer()).readUInt32LE(0),0x04034b50);
+ assert.equal((await (await fetch(base+'/api/plans')).json()).length,0,'Exporting a draft must not save it');
+ assert.equal((await post('/api/plan/document',{planId:'missing'})).status,404);
+ assert.equal((await post('/api/plan/save',{confirmed:false,plan})).status,400);
+ const response=await post('/api/plan/save',{confirmed:true,plan});assert.equal(response.status,201);const record=await response.json();
+ assert.ok((await (await fetch(base+'/api/plans')).json()).some(x=>x.id===record.id));
+ assert.equal(record.baseline.periodDays,30);
+ const savedDoc=await post('/api/plan/document',{planId:record.id});assert.equal(savedDoc.status,200);assert.match(savedDoc.headers.get('content-disposition'),/seller-recovery-plan.docx/);
+ const reviewed=await post('/api/plan/review',{planId:record.id,sales:42000,orders:84,cancellationRate:10,stockouts:8,periodDays:7,comparable:true,completedActions:[0],notes:'Inventory reconciled'});
+ assert.equal(reviewed.status,200);const updated=await reviewed.json();assert.equal(updated.actions[0].status,'Completed');assert.equal(updated.reviews[0].comparison.salesPerDay.changePercent,33.33);
+ const progress=await (await post('/api/plan/progress',{planId:record.id})).json();assert.equal(progress.latestReview.assessment,'Improving indicators');
+ const persisted=(await (await fetch(base+'/api/plans')).json())[0];assert.equal(persisted.reviews.length,1);
+ assert.equal((await post('/api/plan/review',{planId:record.id,sales:1,orders:1,cancellationRate:101,stockouts:1,periodDays:7,comparable:true,completedActions:[]})).status,400);
+ assert.equal((await post('/api/plan/progress',{planId:'not-found'})).status,404);
+ console.log('HTTP smoke passed: draft/saved DOCX exports without accidental approval, save/retrieve, baseline snapshot, progress persistence, action completion, voice-tool read and invalid metric rejection.');
+}finally{child.kill();await rm(dataFile,{force:true});await rm(dataFile+'.tmp',{force:true});}

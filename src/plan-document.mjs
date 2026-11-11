@@ -1,0 +1,40 @@
+import {validatePlan,seller} from './business.mjs';
+
+const xml=s=>String(s??'').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');
+const ns='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const relns='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+function p(text,style='Normal'){return `<w:p><w:pPr><w:pStyle w:val="${style}"/></w:pPr><w:r><w:t xml:space="preserve">${xml(text)}</w:t></w:r></w:p>`;}
+function crc32(buffer){let crc=0xffffffff;for(const byte of buffer){crc^=byte;for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}return (crc^0xffffffff)>>>0;}
+// DOCX is an OPC ZIP package. Stored entries keep this tiny generator dependency-free.
+export function zipPackage(files){
+ const chunks=[],directory=[];let offset=0;
+ for(const [name,text] of Object.entries(files)){
+  const filename=Buffer.from(name),data=Buffer.from(text),crc=crc32(data);
+  const local=Buffer.alloc(30);local.writeUInt32LE(0x04034b50);local.writeUInt16LE(20,4);local.writeUInt16LE(0x800,6);local.writeUInt16LE(0x21,12);local.writeUInt32LE(crc,14);local.writeUInt32LE(data.length,18);local.writeUInt32LE(data.length,22);local.writeUInt16LE(filename.length,26);
+  chunks.push(local,filename,data);
+  const central=Buffer.alloc(46);central.writeUInt32LE(0x02014b50);central.writeUInt16LE(20,4);central.writeUInt16LE(20,6);central.writeUInt16LE(0x800,8);central.writeUInt16LE(0x21,14);central.writeUInt32LE(crc,16);central.writeUInt32LE(data.length,20);central.writeUInt32LE(data.length,24);central.writeUInt16LE(filename.length,28);central.writeUInt32LE(offset,42);directory.push(central,filename);offset+=local.length+filename.length+data.length;
+ }
+ const end=Buffer.alloc(22),size=directory.reduce((n,b)=>n+b.length,0);end.writeUInt32LE(0x06054b50);end.writeUInt16LE(directory.length/2,8);end.writeUInt16LE(directory.length/2,10);end.writeUInt32LE(size,12);end.writeUInt32LE(offset,16);return Buffer.concat([...chunks,...directory,end]);
+}
+export function planDocumentParts(plan,{agreed=false,now=new Date()}={}){
+ validatePlan(plan);
+ const generated=new Intl.DateTimeFormat('en-IN',{dateStyle:'medium',timeZone:'Asia/Kolkata'}).format(now);
+ const parts=[p('Seller Recovery Plan','Title'),p(`${agreed?'Agreed plan':'Draft for review'} | Prepared ${generated}`,'Subtitle'),p('Independent Snapdeal Virtual KAM prototype. Account metrics are mock data; action details reflect the plan discussed with the seller.'),p('Business concern','Heading1'),p(plan.summary),p('Recommended actions','Heading1')];
+ for(const [i,action] of plan.actions.entries())parts.push(p(`${i+1} ${action.title}`,'Heading2'),p(action.detail),p(`Owner: ${action.owner} | Timing: ${action.due}`),p(`Success measure: ${action.measure}`),p(`Status: ${agreed?(action.status||'Open'):'Proposed'}`));
+ parts.push(p('Follow up','Heading1'),p(`Review date: ${plan.followup}. Compare progress against the action measures and adjust the approach based on new evidence.`),p(agreed?'The plan has been saved as agreed.':'This is a draft document. Creating or downloading it does not approve or save the plan.'),p('This date is a review checkpoint. It does not schedule an automatic call or change a Snapdeal account.'));
+ const baseline=plan.baseline||{...seller.current,periodDays:30};
+ parts.push(p('Account baseline','Heading1'),p(`Assignment mock baseline: INR ${baseline.sales.toLocaleString('en-IN')} sales and ${baseline.orders} orders over ${baseline.periodDays} days; ${baseline.cancellationRate}% cancellation rate; ${baseline.stockouts} out-of-stock products.`),p('The original comparison shows a 32.5% decline in sales and orders with unchanged average selling price. These observations do not establish the cause of a decline. Seller-reported scenarios may differ from the mock baseline.'));
+ const latest=plan.reviews?.at(-1);
+ if(latest){const c=latest.comparison;parts.push(p('Latest progress review','Heading1'),p(latest.assessment),p(`Revenue per day: INR ${c.salesPerDay.before} to INR ${c.salesPerDay.after}. Orders per day: ${c.ordersPerDay.before} to ${c.ordersPerDay.after}. Cancellation change: ${c.cancellationPoints} percentage points. Stockout change: ${c.stockoutChange}.`));if(latest.notes)parts.push(p(`Seller notes: ${latest.notes}`));parts.push(p('Metrics are seller-entered. Differences in traffic, seasonality, products and sample size can affect the comparison; progress is not proof of causation.'));}
+ const sources=[...new Map((plan.research||[]).flatMap(r=>r.sources||[]).filter(s=>{try{return ['https:','http:'].includes(new URL(s.url).protocol);}catch{return false;}}).map(s=>[s.url,s])).values()].slice(0,12);
+ const relationships=[`<Relationship Id="styles" Type="${relns}/styles" Target="styles.xml"/>`];
+ parts.push(p('Sources and evidence limits','Heading1'));
+ if(sources.length)for(const [i,source] of sources.entries()){
+  const id='source'+i;relationships.push(`<Relationship Id="${id}" Type="${relns}/hyperlink" Target="${xml(source.url)}" TargetMode="External"/>`);
+  parts.push(`<w:p><w:hyperlink r:id="${id}"><w:r><w:rPr><w:color w:val="145C4E"/><w:u w:val="single"/></w:rPr><w:t>${xml(source.title||source.url)}</w:t></w:r></w:hyperlink></w:p>`);
+ }else parts.push(p('No direct article citations are attached to this plan. Search-assisted recommendations should not be treated as verified case-study findings.'));
+ parts.push(p('Published guidance and vendor-reported outcomes may not generalise to this seller. Recommendations are experiments to evaluate, not guaranteed revenue outcomes.'));
+ const styles=`<?xml version="1.0" encoding="UTF-8"?><w:styles xmlns:w="${ns}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Nirmala UI"/><w:sz w:val="22"/><w:color w:val="000000"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="110" w:line="276" w:lineRule="auto"/><w:widowControl/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>${[['Title',36,0,180],['Subtitle',22,0,200],['Heading1',27,220,120],['Heading2',23,180,80]].map(([name,size,before,after])=>`<w:style w:type="paragraph" w:styleId="${name}"><w:name w:val="${name}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="${before}" w:after="${after}"/></w:pPr><w:rPr><w:color w:val="000000"/><w:sz w:val="${size}"/>${name==='Subtitle'?'':'<w:b/>'}</w:rPr></w:style>`).join('')}</w:styles>`;
+ return {'[Content_Types].xml':`<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>`,'_rels/.rels':`<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="document" Type="${relns}/officeDocument" Target="word/document.xml"/></Relationships>`,'word/document.xml':`<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="${ns}" xmlns:r="${relns}"><w:body>${parts.join('')}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr></w:body></w:document>`,'word/styles.xml':styles,'word/_rels/document.xml.rels':`<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relationships.join('')}</Relationships>`};
+}
+export function createPlanDocument(plan,options){return zipPackage(planDocumentParts(plan,options));}

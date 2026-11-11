@@ -1,0 +1,14 @@
+.env
+data/
+node_modules/
+recordings/
+.preview-profile/
+.recovery-preview-profile*/
+preview.png
+progress-preview.png
+
+.final-qa-profile/
+output/
+
+.recorder-qa-profile/
+.layout-qa-profile/
