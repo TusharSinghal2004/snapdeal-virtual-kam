@@ -1,6 +1,6 @@
 import {MicrophoneQueue} from './audio-queue.js';
 import {TranscriptGuard} from './transcript-guard.js';
-import {liveSetup,toolResultForVoice,canRecoverLiveClose} from './live-config.js';
+import {hasNonLatinLetters,liveSetup,toolResultForVoice,canRecoverLiveClose} from './live-config.js';
 import {renderProgress} from './progress.js';
 import {createSpeaker} from './speech.js';
 let pendingCallPrompt=null,documentUrl=null,reconnectAttempts=0,reconnectTimer=null;
@@ -11,7 +11,21 @@ let microphoneTimer=null,resetMicrophoneQueue=null;
 let researchIds=[],researchWrites=Promise.resolve();
 const $=id=>document.getElementById(id);
 let active=false,draft=null,saved=null,speaking=false,turns=0,ws=null,stream=null,audio=null,processor=null,source=null,nextAudio=0,playback=[],generation=0;
-async function api(path,body){const r=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d;}
+async function api(path,body,{signal}={}){
+ const request=body===undefined?{signal}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal};
+ const response=await fetch(path,request);
+ const data=await response.json();
+ if(!response.ok)throw Error(data.error||'Request failed');
+ return data;
+}
+async function readSourceForCall(args){
+ try{
+  return await api('/api/research/read',args,{signal:AbortSignal.timeout(5000)});
+ }catch(error){
+  if(error.name==='TimeoutError')throw Error('The article took too long to load. Say it could not be read and use only evidence already available.');
+  throw error;
+ }
+}
 function status(s){$('connection').textContent=s;$('orb').classList.toggle('active',active);$('connection').classList.toggle('processing',/Understanding|Preparing|Checking|Reading|Research/i.test(s));}
 function error(e){$('error').textContent=e.message||String(e);}
 function transcript(who,text,fragment=false){
@@ -39,7 +53,7 @@ async function savePlan(confirmed){if(!draft)throw Error('Prepare a plan first')
 function base64(bytes){let s='';for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s);}
 function pcm(input,sampleRate){const ratio=sampleRate/16000;const out=new Int16Array(Math.floor(input.length/ratio));for(let i=0;i<out.length;i++){let total=0,count=0;for(let j=Math.floor(i*ratio);j<Math.floor((i+1)*ratio)&&j<input.length;j++){total+=input[j];count++;}out[i]=Math.max(-1,Math.min(1,total/(count||1)))*32767;}return base64(new Uint8Array(out.buffer));}
 function playAudio(data,rate=24000){modelTurnComplete=false;const playbackContext=audio;const raw=atob(data),bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);const samples=new Int16Array(bytes.buffer);const b=audio.createBuffer(1,samples.length,rate);for(let i=0;i<samples.length;i++)b.getChannelData(0)[i]=samples[i]/32768;const s=audio.createBufferSource();s.buffer=b;s.connect(audio.destination);const when=Math.max(audio.currentTime,nextAudio);s.start(when);nextAudio=when+b.duration;playback.push(s);s.onended=()=>{playback=playback.filter(x=>x!==s);if(!playback.length&&active&&audio===playbackContext){$('orb').classList.remove('speaking');status(modelTurnComplete?'Listening to you':'Preparing response');}};status('Asha is speaking');$('orb').classList.add('speaking');}
-async function toolCall(call){try{if(!allowActionTools&&['prepare_recovery_plan','save_recovery_plan','create_plan_document'].includes(call.name))throw Error('The connection was restored. Ask for a fresh seller request before drafting, saving or exporting anything.');let result;if(call.name==='get_seller_metrics')result=await api('/api/seller');else if(call.name==='read_public_business_source'){status('Reading public business source');result=await api('/api/research/read',call.args||{});researchIds.push(result.id);renderResearch(result,{captureInterpretation:true});result.sharedOnScreen=true;}else if(call.name==='prepare_recovery_plan'){await researchWrites;draft=await api('/api/plan/draft',{...call.args,researchIds});saved=null;renderPlan(draft,false);result=draft;}else if(call.name==='create_plan_document')result=await generatePlanDocument(call.args?.planId);else if(call.name==='save_recovery_plan')result=await savePlan(call.args?.confirmed===true);else if(call.name==='get_plan_progress')result=await api('/api/plan/progress',call.args||{});else if(call.name==='get_recovery_plan')result=await api('/api/plans');else throw Error('Unknown tool');return {id:call.id,name:call.name,response:{result:toolResultForVoice(call.name,result)}};}catch(e){return {id:call.id,name:call.name,response:{error:e.message}};}}
+async function toolCall(call){try{if(!allowActionTools&&['prepare_recovery_plan','save_recovery_plan','create_plan_document'].includes(call.name))throw Error('The connection was restored. Ask for a fresh seller request before drafting, saving or exporting anything.');let result;if(call.name==='get_seller_metrics')result=await api('/api/seller');else if(call.name==='read_public_business_source'){status('Reading public business source');result=await readSourceForCall(call.args||{});researchIds.push(result.id);renderResearch(result,{captureInterpretation:true});result.sharedOnScreen=true;}else if(call.name==='prepare_recovery_plan'){await researchWrites;draft=await api('/api/plan/draft',{...call.args,researchIds});saved=null;renderPlan(draft,false);result=draft;}else if(call.name==='create_plan_document')result=await generatePlanDocument(call.args?.planId);else if(call.name==='save_recovery_plan')result=await savePlan(call.args?.confirmed===true);else if(call.name==='get_plan_progress')result=await api('/api/plan/progress',call.args||{});else if(call.name==='get_recovery_plan')result=await api('/api/plans');else throw Error('Unknown tool');return {id:call.id,name:call.name,response:{result:toolResultForVoice(call.name,result)}};}catch(e){return {id:call.id,name:call.name,response:{error:e.message}};}}
 async function startLive(){
  const gen=generation;
  const transcriptGuard=new TranscriptGuard();
@@ -53,7 +67,7 @@ async function startLive(){
  ws=socket;
  let pendingTools=0,flushCapturedInput=()=>{},serverError='',replyText='',ready=false,grounding=null,researchText='',sellerQuestion='Live conversation research';
  const timeout=setTimeout(()=>{if(!ready&&ws===socket&&active){serverError='Gemini did not finish connecting within 20 seconds.';socket.close();}},20000);
- socket.onopen=()=>socket.send(JSON.stringify({setup:liveSetup(config,$('language').value,$('transcriptLanguage').value)}));
+ socket.onopen=()=>socket.send(JSON.stringify({setup:liveSetup(config,$('language').value)}));
  socket.onmessage=async e=>{
   try{
    if(!active||ws!==socket||gen!==generation)return;
@@ -108,7 +122,18 @@ async function startLive(){
    }
    const sc=msg.serverContent;
    if(sc?.interrupted){stopSpeech();replyText='';researchInterpretation=null;}
-   if(sc?.inputTranscription?.text){allowActionTools=true;transcript('You',sc.inputTranscription.text,true);spokenInputText+=sc.inputTranscription.text;lastSellerQuery=spokenInputText;sellerQuestion=lastSellerQuery;updateResearchButton();if(!playback.length&&!pendingTools)status('Understanding your request');}
+   const inputText=sc?.inputTranscription?.text;
+   if(inputText&&hasNonLatinLetters(inputText)){
+    $('transcriptStatus').textContent='Part of your speech could not be captioned in English. Repeat it or type it if needed.';
+   }else if(inputText){
+    allowActionTools=true;
+    transcript('You',inputText,true);
+    spokenInputText+=inputText;
+    lastSellerQuery=spokenInputText;
+    sellerQuestion=lastSellerQuery;
+    updateResearchButton();
+    if(!playback.length&&!pendingTools)status('Understanding your request');
+   }
    if(guarded.text){
     const text=guarded.text;replyText+=text;researchText+=text;
     transcript('Asha',text,true);$('lastReply').textContent=replyText;if(researchInterpretation)researchInterpretation.textContent=replyText;
@@ -159,9 +184,9 @@ async function startLive(){
 }
 async function startCall(){
  if(active)return;
- $('error').textContent='';active=true;generation++;reconnectAttempts=0;allowActionTools=true;awaitingReply=false;responseClock=0;$('replyTiming').textContent='';if(!draft&&!saved){researchIds=[];researchWrites=Promise.resolve();clearSharedResearch();$('researchStatus').textContent='Asha can search for relevant evidence as you talk.';}
+ $('error').textContent='';active=true;generation++;reconnectAttempts=0;allowActionTools=true;awaitingReply=false;responseClock=0;$('transcriptStatus').textContent='Spoken input is set to English.';$('replyTiming').textContent='';if(!draft&&!saved){researchIds=[];researchWrites=Promise.resolve();clearSharedResearch();$('researchStatus').textContent='Asha can search for relevant evidence as you talk.';}
  $('start').hidden=true;$('end').hidden=false;$('interrupt').hidden=false;
- $('mode').disabled=true;$('language').disabled=true;$('transcriptLanguage').disabled=true;updateResearchButton();
+ $('mode').disabled=true;$('language').disabled=true;updateResearchButton();
  $('callHint').textContent='Ask naturally. Asha can investigate and research your problem.';
  try{await startLive();}catch(e){endCall();error(e);}
 }
@@ -172,7 +197,7 @@ function releaseLive(){
  stream?.getTracks().forEach(t=>t.stop());stream=null;
  if(audio){audio.close().catch(()=>{});audio=null;}
 }
-function endCall(){active=false;generation++;clearTimeout(reconnectTimer);reconnectTimer=null;releaseLive();$('start').hidden=false;$('end').hidden=true;$('interrupt').hidden=true;$('mode').disabled=false;$('language').disabled=false;$('transcriptLanguage').disabled=false;updateResearchButton();status('Call ended');}
+function endCall(){active=false;generation++;clearTimeout(reconnectTimer);reconnectTimer=null;releaseLive();$('start').hidden=false;$('end').hidden=true;$('interrupt').hidden=true;$('mode').disabled=false;$('language').disabled=false;updateResearchButton();status('Call ended');}
 $('start').onclick=startCall;$('end').onclick=endCall;$('interrupt').onclick=()=>{stopSpeech();status('Listening · speak to interrupt');};
 $('textForm').onsubmit=e=>{e.preventDefault();const t=$('textInput').value.trim();if(!t)return;if(!active){error('Start a call first.');return;}$('textInput').value='';stopSpeech();handleText(t).catch(error);};
 $('download').onclick=()=>{if(!saved)return;const url=URL.createObjectURL(new Blob([JSON.stringify(saved,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='seller-recovery-plan.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};

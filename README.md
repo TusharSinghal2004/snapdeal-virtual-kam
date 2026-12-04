@@ -15,7 +15,7 @@ Open http://localhost:3000 and click Start voice call. No package installation i
 
 ## Open-ended conversation
 
-Asha can chat about everyday topics as well as seller questions. **Reply language** defaults to English, even if you speak Hindi. Select **Hindi / Hinglish** for Hindi replies or **Match my language** to switch with the conversation. Ask explicitly for a translation when you want one. **Spoken input language** separately defaults to English and gives Gemini a transcription hint. Use Hindi or automatic detection for mixed speech as appropriate. Gemini generates the live transcripts, so recognition and language choice can still vary.
+Asha can chat about everyday topics as well as seller questions. **Reply language** defaults to English, even if you speak Hindi. Select **Hindi / Hinglish** for Hindi replies or **Match my language** to switch with the conversation. Ask explicitly for a translation when you want one. Spoken input uses an English transcription hint for every reply mode. If Gemini captions speech in another writing system, the app flags that part and asks you to repeat it or type it.
 
 There is no scripted interview, keyword router or predefined action template. The model decides which question to ask, whether more information is needed, when to search, and which actions fit the seller constraints. Instructions enforce evidence, concise speech and approval rules, rather than a conversation sequence.
 
@@ -73,13 +73,13 @@ Reviews persist with the plan and appear in export/history. Discuss this plan wi
 
 ## Response latency
 
-The live session uses a 500 ms speech-end silence threshold and 40 ms PCM packets captured on an AudioWorklet thread (2048-frame fallback buffers) with an interactive audio context. Brief ordinary answers do not trigger research; new external claims and final researched recommendations still do. Previously read public pages are reused for 10 minutes (retrieval timestamps remain visible), and duplicate full research payloads are omitted from voice tool responses. Original evidence remains in the interface and saved plan. Search, remote page downloads and provider load can still add latency. No fixed response-time guarantee is made.
+The live session uses a 500 ms speech-end silence threshold and 40 ms PCM packets captured on an AudioWorklet thread (2048-frame fallback buffers) with an interactive audio context. Brief ordinary answers do not trigger research; new external claims and final researched recommendations still do. Previously read public pages are reused for 10 minutes (retrieval timestamps remain visible), and duplicate full research payloads are omitted from voice tool responses. Original evidence remains in the interface and saved plan. The voice call stops waiting for a direct article read after five seconds. Built-in Google Search and provider load can still add latency. No fixed response-time guarantee is made.
 
 ## Word plan documents
 
 Ask Asha to put the plan in a document, or click Word document below the plan. The app generates an actual DOCX file with summary, custom actions, owners, timing, measures, follow-up, attached source links and the latest progress review when available. A Download Word document link appears on screen. Draft export works before agreement and is explicitly labelled as a draft; it does not save or approve the plan. JSON export remains available for saved data. Files are generated in memory and downloaded locally, not emailed or uploaded. The server generates a small standards-based OOXML ZIP package without third-party runtime dependencies.
 
-The tested 2.5 native-audio model now uses a bounded 256-token thinking budget to prioritise voice latency; newer models do not inherit this setting. The interface shows an approximate reply-start time based on local microphone activity (background noise can affect it). A matching audio-configuration or transient connection error triggers at most one fresh-session reconnect; quota and permission failures do not. The reconnect retains drafts and documents and asks the seller to repeat their latest question instead of replaying saves or exports. This is a recovery mechanism, not a guarantee against upstream preview-model failures.
+The tested 2.5 native-audio model now uses a zero-token thinking budget to prioritise voice latency; newer models do not inherit this setting. The interface shows an approximate reply-start time based on local microphone activity (background noise can affect it). A matching audio-configuration or transient connection error triggers at most one fresh-session reconnect; quota and permission failures do not. The reconnect retains drafts and documents and asks the seller to repeat their latest question instead of replaying saves or exports. This is a recovery mechanism, not a guarantee against upstream preview-model failures.
 
 ## Input handling and recording
 
