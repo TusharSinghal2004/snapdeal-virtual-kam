@@ -11,7 +11,7 @@ Requires Node.js 22+, a Gemini API key with Live and Google Search grounding acc
 npm start
 ```
 
-Open http://localhost:3000 and click Start voice call. No package installation is required. The permanent API key stays on the server; the browser receives a single-use ephemeral token. Asha uses Gemini Live native audio for both speech understanding and spoken answers. Browser text-to-speech is used only for the Test speaker diagnostic.
+Open http://localhost:3000 and click Start voice call. No package installation is required. The permanent API key stays on the server; the browser receives a single-use ephemeral token. Asha uses Gemini Live native audio for both speech understanding and spoken answers. Browser text-to-speech is used for the Test speaker diagnostic and for a single short confirmation after a recovery draft is created. The draft itself is available on screen.
 
 ## Open-ended conversation
 

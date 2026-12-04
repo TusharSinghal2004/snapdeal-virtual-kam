@@ -110,6 +110,7 @@ async function startLive(){
  const socket=new WebSocket('wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token='+encodeURIComponent(config.token));
  ws=socket;
  let pendingTools=0,flushCapturedInput=()=>{},serverError='',replyText='',ready=false,grounding=null,researchText='',sellerQuestion='Live conversation research';
+ let draftConfirmation=null;
  const timeout=setTimeout(()=>{if(!ready&&ws===socket&&active){serverError='Gemini did not finish connecting within 20 seconds.';socket.close();}},20000);
  socket.onopen=()=>socket.send(JSON.stringify({setup:liveSetup(config,$('language').value)}));
  socket.onmessage=async e=>{
@@ -117,7 +118,7 @@ async function startLive(){
    if(!active||ws!==socket||gen!==generation)return;
    const msg=JSON.parse(typeof e.data==='string'?e.data:await e.data.text());
    if(msg.error){serverError=msg.error.message||'Gemini returned an API error.';error(serverError);return;}
-   const guarded=transcriptGuard.push(msg.serverContent?.outputTranscription?.text||'');
+   const guarded=transcriptGuard.push(draftConfirmation?'':msg.serverContent?.outputTranscription?.text||'');
    if(guarded.corrupted){
     clearTimeout(timeout);endCall();status('Voice response failed');
     error('Asha returned a corrupted voice response. The call was stopped to prevent repeated output. Your drafts and saved plans remain on this page. Click Start voice call and repeat your last request.');return;
@@ -187,7 +188,16 @@ async function startLive(){
     pendingTools++;modelTurnComplete=false;status('Checking seller information');$('microphoneStatus').textContent='Microphone active · input retained during lookup';
     try{
      const responses=[];
-     for(const call of msg.toolCall.functionCalls||[])responses.push(await toolCall(call));
+     for(const call of msg.toolCall.functionCalls||[]){
+      const response=await toolCall(call);
+      if(!active||ws!==socket||gen!==generation)return;
+      responses.push(response);
+      if(call.name==='prepare_recovery_plan'&&response.response.result&&!draftConfirmation){
+       stopSpeech();
+       draftConfirmation={documentReady:false};
+      }
+      if(call.name==='create_plan_document'&&response.response.result&&draftConfirmation)draftConfirmation.documentReady=true;
+     }
      if(active&&ws===socket&&socket.readyState===1)socket.send(JSON.stringify({toolResponse:{functionResponses:responses}}));
     }finally{if(timing)timing.toolMs+=performance.now()-toolStart;pendingTools--;flushCapturedInput();if(active&&ws===socket)$('microphoneStatus').textContent='Microphone active';}
    }
@@ -211,7 +221,7 @@ async function startLive(){
     transcript('Asha',text,true);$('lastReply').textContent=replyText;if(researchInterpretation)researchInterpretation.textContent=replyText;
    }
    for(const p of sc?.modelTurn?.parts||[]){
-    if(p.inlineData?.data&&active&&audio){
+    if(!draftConfirmation&&p.inlineData?.data&&active&&audio){
      if(awaitingReply&&responseClock){
       clearTimeout(replyWaitTimer);
       const elapsed=performance.now()-responseClock;
@@ -229,6 +239,19 @@ async function startLive(){
    if(sc?.groundingMetadata){grounding=sc.groundingMetadata;$('researchStatus').textContent='Research for your question received from Google Search';}
    if(sc?.turnComplete){
     transcriptGuard.reset();
+    if(draftConfirmation){
+     const hindi=$('language').value==='hi-IN';
+     const confirmation=draftConfirmation.documentReady
+      ? (hindi?'योजना का मसौदा और वर्ड दस्तावेज़ स्क्रीन पर तैयार हैं।':'Your draft plan and Word document are ready on screen.')
+      : (hindi?'योजना का मसौदा स्क्रीन पर तैयार है। आप उसे देख सकते हैं।':'Your draft plan is ready to review on screen.');
+     draftConfirmation=null;
+     clearTimeout(replyWaitTimer);
+     awaitingReply=false;
+     turnTiming=null;
+     transcript('Asha',confirmation);
+     $('lastReply').textContent=confirmation;
+     speaker.speak(confirmation,hindi?'hi-IN':'en-IN');
+    }
     const last=$('transcript').lastElementChild;
     const displayedReply=last?.dataset.speaker==='Asha'?last.lastChild.textContent:'';
     const uniqueReply=collapseRepeatedReply(displayedReply);
