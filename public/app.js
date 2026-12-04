@@ -82,10 +82,30 @@ async function startLive(){
  const gen=generation;
  const transcriptGuard=new TranscriptGuard();
  status('Connecting to Gemini');
- audio=new AudioContext({latencyHint:'interactive'});await audio.resume();
- const micStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});
- if(!active||gen!==generation){micStream.getTracks().forEach(t=>t.stop());return;}stream=micStream;
- const config=await api('/api/live-token',{});
+ const tokenRequest=new AbortController();
+ const pendingToken=api('/api/live-token',{},{signal:tokenRequest.signal}).then(
+  config=>({config,receivedAt:performance.now()}),
+  error=>({error})
+ );
+ let micStream;
+ try{
+  audio=new AudioContext({latencyHint:'interactive'});
+  await audio.resume();
+  if(!active||gen!==generation){tokenRequest.abort();return;}
+  micStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});
+ }catch(error){
+  tokenRequest.abort();
+  throw error;
+ }
+ if(!active||gen!==generation){tokenRequest.abort();micStream.getTracks().forEach(t=>t.stop());return;}
+ stream=micStream;
+ const tokenResult=await pendingToken;
+ if(!active||gen!==generation)return;
+ if(tokenResult.error)throw tokenResult.error;
+ // A permission prompt can outlast the token's window for starting a new session.
+ const config=performance.now()-tokenResult.receivedAt>45000
+  ? await api('/api/live-token',{})
+  : tokenResult.config;
  if(!active||gen!==generation)return;
  const socket=new WebSocket('wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token='+encodeURIComponent(config.token));
  ws=socket;

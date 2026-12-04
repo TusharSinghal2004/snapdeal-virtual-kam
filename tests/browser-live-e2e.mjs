@@ -42,6 +42,27 @@ try{
  })()`,true);
  const state=()=>evaluate(`({status:document.getElementById('connection').textContent,last:document.getElementById('transcript').lastElementChild?.textContent||'',role:document.getElementById('transcript').lastElementChild?.firstElementChild?.textContent||'',plan:document.getElementById('planState').textContent,documentReady:Boolean(document.querySelector('#documentReady a')),error:document.getElementById('error').textContent,microphone:document.getElementById('microphoneStatus').textContent,turnCount:window.qaTurnCount,requests:window.qaRequests})`);
  async function waitForReply(timeoutMs=60000,afterTurn=0){let stable='',since=0;const start=Date.now();while(Date.now()-start<timeoutMs){const s=await state();if(s.error&&!/Reconnecting/.test(s.error))throw Error(s.error);if(s.role==='Asha'&&s.last.length>8&&s.status==='Listening to you'&&s.turnCount>afterTurn){if(s.last!==stable){stable=s.last;since=Date.now();}if(Date.now()-since>1700)return s;}else since=Date.now();await pause(300);}throw Error('Voice reply timed out: '+JSON.stringify(await state()));}
+ if(process.argv.includes('--startup')){
+  for(let trial=1;trial<=3;trial++){
+   const timing=await evaluate(`new Promise(resolve=>{
+    const connection=document.getElementById('connection');
+    const started=performance.now();
+    let readyMs=null;
+    const observer=new MutationObserver(()=>{
+     const elapsed=Math.round(performance.now()-started);
+     if(connection.textContent==='Listening to you'&&readyMs===null)readyMs=elapsed;
+     if(connection.textContent==='Asha is speaking')finish({readyMs,firstAudioMs:elapsed});
+    });
+    function finish(result){clearTimeout(timer);observer.disconnect();document.getElementById('end').click();resolve(result);}
+    const timer=setTimeout(()=>finish({readyMs,timeout:true}),45000);
+    observer.observe(connection,{childList:true});
+    document.getElementById('start').click();
+   })`,true);
+   console.log(JSON.stringify({trial,...timing}));
+   if(timing.timeout)process.exitCode=1;
+  }
+  await evaluate('qaContext.close()',true);
+ }else{
  await evaluate('document.getElementById("start").click()');await waitForReply(30000);console.log('Browser call connected with real AudioWorklet capture.');
  if(latencyTurns){
   for(let turn=1;turn<=latencyTurns;turn++){
@@ -67,6 +88,7 @@ try{
  await evaluate('document.getElementById("end").click()');
  await evaluate('qaContext.close()',true);
  console.log('PASS: real browser audio concern → draft → spoken approval → saved plan → Word download. Synthetic speech was used; human microphone sign-off remains required.');
+ }
  }
 }finally{
  if(call)try{await call('Browser.close');}catch{}socket?.close();browser?.kill();server?.kill();
