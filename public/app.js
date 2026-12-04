@@ -53,7 +53,7 @@ async function startLive(){
  ws=socket;
  let pendingTools=0,flushCapturedInput=()=>{},serverError='',replyText='',ready=false,grounding=null,researchText='',sellerQuestion='Live conversation research';
  const timeout=setTimeout(()=>{if(!ready&&ws===socket&&active){serverError='Gemini did not finish connecting within 20 seconds.';socket.close();}},20000);
- socket.onopen=()=>socket.send(JSON.stringify({setup:liveSetup(config,$('language').value==='hi-IN'?'Hindi / Hinglish':'English')}));
+ socket.onopen=()=>socket.send(JSON.stringify({setup:liveSetup(config,$('language').value)}));
  socket.onmessage=async e=>{
   try{
    if(!active||ws!==socket||gen!==generation)return;
@@ -96,7 +96,7 @@ async function startLive(){
      processor.onaudioprocess=e=>{const samples=e.inputBuffer.getChannelData(0);let power=0;for(const sample of samples)power+=sample*sample;const raw=atob(pcm(samples,audio.sampleRate));const bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));onFrame({buffer:bytes.buffer,rms:Math.sqrt(power/samples.length)});};
     }
     source.connect(processor);processor.connect(audio.destination);status('Listening to you');$('microphoneStatus').textContent='Microphone active';
-    socket.send(JSON.stringify({clientContent:{turns:[{role:'user',parts:[{text:pendingCallPrompt||'Please greet me and begin our seller support call.'}]}],turnComplete:true}}));pendingCallPrompt=null;
+    socket.send(JSON.stringify({clientContent:{turns:[{role:'user',parts:[{text:pendingCallPrompt||'Say a quick hello and let me pick the topic.'}]}],turnComplete:true}}));pendingCallPrompt=null;
    }
    if(msg.toolCall){
     pendingTools++;modelTurnComplete=false;status('Checking seller information');$('microphoneStatus').textContent='Microphone active · input retained during lookup';
@@ -178,7 +178,11 @@ $('textForm').onsubmit=e=>{e.preventDefault();const t=$('textInput').value.trim(
 $('download').onclick=()=>{if(!saved)return;const url=URL.createObjectURL(new Blob([JSON.stringify(saved,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='seller-recovery-plan.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 $('history').onclick=async()=>{try{const records=await api('/api/plans');$('historyList').replaceChildren();if(!records.length){$('historyList').textContent='No plans saved yet.';return;}for(const r of records){const div=document.createElement('div');div.className='history-item';div.textContent=new Date(r.createdAt).toLocaleString('en-IN')+' · Review '+r.followup;const b=document.createElement('button');b.textContent='Open';b.onclick=()=>{saved=r;renderPlan(r,true);$('recoveryAccordion').open=true;clearSharedResearch();for(const item of r.research||[])renderResearch(item);};div.append(b);$('historyList').append(div);}}catch(e){error(e);}};
 api('/api/config').then(c=>{if(c.liveAvailable)$('mode').value='live';else {$('callHint').textContent='Configure GEMINI_API_KEY in .env to start an AI conversation.';$('start').disabled=true;}}).catch(error);
-$('testSpeaker').onclick=()=>{stopSpeech();speaker.speak('Hello, I am Asha. Your speaker is working.',$('language').value);};
+$('testSpeaker').onclick=()=>{
+ stopSpeech();
+ const hindi=$('language').value==='hi-IN';
+ speaker.speak(hindi?'नमस्ते, मैं आशा हूँ। आपका स्पीकर ठीक काम कर रहा है।':'Hello, I am Asha. Your speaker is working.',hindi?'hi-IN':'en-IN');
+};
 window.addEventListener('beforeunload',()=>{endCall();clearDocument();});
 
 function renderResearch(result,{captureInterpretation=false}={}){
