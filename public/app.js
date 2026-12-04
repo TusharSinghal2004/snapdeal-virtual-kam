@@ -5,11 +5,22 @@ import {renderProgress} from './progress.js';
 import {createSpeaker} from './speech.js';
 let pendingCallPrompt=null,documentUrl=null,reconnectAttempts=0,reconnectTimer=null;
 let responseClock=0,awaitingReply=false,allowActionTools=true,modelTurnComplete=true;
+let replyWaitTimer=null;
 const conversation=[];
 let lastSellerQuery='',spokenInputText='',researchInterpretation=null;
 let microphoneTimer=null,resetMicrophoneQueue=null;
+let requestedResearch=null;
 let researchIds=[],researchWrites=Promise.resolve();
 const $=id=>document.getElementById(id);
+function trackReplyWait(){
+ if(!awaitingReply)$('replyTiming').textContent='';
+ responseClock=performance.now();
+ awaitingReply=true;
+ clearTimeout(replyWaitTimer);
+ replyWaitTimer=setTimeout(()=>{
+  if(active&&awaitingReply)$('replyTiming').textContent='Still waiting for Asha’s reply…';
+ },2000);
+}
 let active=false,draft=null,saved=null,speaking=false,turns=0,ws=null,stream=null,audio=null,processor=null,source=null,nextAudio=0,playback=[],generation=0;
 async function api(path,body,{signal}={}){
  const request=body===undefined?{signal}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal};
@@ -45,7 +56,7 @@ async function handleText(text,{trackQuery=true}={}){
  if(!active)return;
  if(ws?.readyState!==1){error('Wait for the live connection before sending a message.');return;}
  if(trackQuery)lastSellerQuery=text;spokenInputText='';researchInterpretation=null;updateResearchButton();
- allowActionTools=true;transcript('You',text);$('error').textContent='';status('Understanding your request');responseClock=performance.now();awaitingReply=true;
+ allowActionTools=true;transcript('You',text);$('error').textContent='';status('Understanding your request');trackReplyWait();
  ws.send(JSON.stringify({clientContent:{turns:[{role:'user',parts:[{text}]}],turnComplete:true}}));
 }
 function renderPlan(plan,isSaved){clearDocument();$('recoveryAccordion').open=!isSaved;$('planActionCount').textContent=plan.actions.length+' actions';$('wordDocument').disabled=false;$('plan').replaceChildren();$('planState').textContent=isSaved?'Saved · agreed':'Draft · awaiting agreement';const summary=document.createElement('p');summary.className='plan-summary';summary.textContent=plan.summary;$('plan').append(summary);for(const [i,a] of plan.actions.entries()){const el=document.createElement('article');el.className='action';const h=document.createElement('h3');h.textContent=`0${i+1}  ${a.title}`;const p=document.createElement('p');p.textContent=a.detail;const meta=document.createElement('small');meta.textContent=`${a.owner} · ${a.due}`;const measure=document.createElement('p');measure.textContent='Measure: '+a.measure;el.append(h,p,meta,measure);$('plan').append(el);}const note=document.createElement('p');note.className='saved-note';note.textContent=isSaved?'✓ Saved locally · Follow-up '+plan.followup+' · No automatic calls or Snapdeal changes.':'Draft only. The seller must agree before this plan is saved.';$('plan').append(note);if(!isSaved){const buttons=document.createElement('div');buttons.className='draft-approval';const b=document.createElement('button');b.className='primary';b.textContent='I agree · Save plan';b.onclick=()=>savePlan(true).catch(error);buttons.append(b);$('plan').append(buttons);}$('download').disabled=!isSaved;if(isSaved)renderProgress($('progressPanel'),plan,{onSave:async input=>{saved=await api('/api/plan/review',input);renderPlan(saved,true);},onDiscuss:async planId=>{const prompt='Please use get_plan_progress for plan '+planId+' and help me review its completed actions and actual recorded metrics. Tell me what the evidence supports and what we should do next.';if(active){await handleText(prompt);}else{pendingCallPrompt=prompt;await startCall();}}});else $('progressPanel').hidden=true;}
@@ -53,7 +64,7 @@ async function savePlan(confirmed){if(!draft)throw Error('Prepare a plan first')
 function base64(bytes){let s='';for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s);}
 function pcm(input,sampleRate){const ratio=sampleRate/16000;const out=new Int16Array(Math.floor(input.length/ratio));for(let i=0;i<out.length;i++){let total=0,count=0;for(let j=Math.floor(i*ratio);j<Math.floor((i+1)*ratio)&&j<input.length;j++){total+=input[j];count++;}out[i]=Math.max(-1,Math.min(1,total/(count||1)))*32767;}return base64(new Uint8Array(out.buffer));}
 function playAudio(data,rate=24000){modelTurnComplete=false;const playbackContext=audio;const raw=atob(data),bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);const samples=new Int16Array(bytes.buffer);const b=audio.createBuffer(1,samples.length,rate);for(let i=0;i<samples.length;i++)b.getChannelData(0)[i]=samples[i]/32768;const s=audio.createBufferSource();s.buffer=b;s.connect(audio.destination);const when=Math.max(audio.currentTime,nextAudio);s.start(when);nextAudio=when+b.duration;playback.push(s);s.onended=()=>{playback=playback.filter(x=>x!==s);if(!playback.length&&active&&audio===playbackContext){$('orb').classList.remove('speaking');status(modelTurnComplete?'Listening to you':'Preparing response');}};status('Asha is speaking');$('orb').classList.add('speaking');}
-async function toolCall(call){try{if(!allowActionTools&&['prepare_recovery_plan','save_recovery_plan','create_plan_document'].includes(call.name))throw Error('The connection was restored. Ask for a fresh seller request before drafting, saving or exporting anything.');let result;if(call.name==='get_seller_metrics')result=await api('/api/seller');else if(call.name==='read_public_business_source'){status('Reading public business source');result=await readSourceForCall(call.args||{});researchIds.push(result.id);renderResearch(result,{captureInterpretation:true});result.sharedOnScreen=true;}else if(call.name==='prepare_recovery_plan'){await researchWrites;draft=await api('/api/plan/draft',{...call.args,researchIds});saved=null;renderPlan(draft,false);result=draft;}else if(call.name==='create_plan_document')result=await generatePlanDocument(call.args?.planId);else if(call.name==='save_recovery_plan')result=await savePlan(call.args?.confirmed===true);else if(call.name==='get_plan_progress')result=await api('/api/plan/progress',call.args||{});else if(call.name==='get_recovery_plan')result=await api('/api/plans');else throw Error('Unknown tool');return {id:call.id,name:call.name,response:{result:toolResultForVoice(call.name,result)}};}catch(e){return {id:call.id,name:call.name,response:{error:e.message}};}}
+async function toolCall(call){try{if(!allowActionTools&&['prepare_recovery_plan','save_recovery_plan','create_plan_document'].includes(call.name))throw Error('The connection was restored. Ask for a fresh seller request before drafting, saving or exporting anything.');let result;if(call.name==='get_seller_metrics')result=await api('/api/seller');else if(call.name==='read_public_business_source'){status('Reading public business source');result=await readSourceForCall(call.args||{});researchIds.push(result.id);renderResearch(result,{captureInterpretation:true});requestedResearch=null;result.sharedOnScreen=true;}else if(call.name==='prepare_recovery_plan'){await researchWrites;draft=await api('/api/plan/draft',{...call.args,researchIds});saved=null;renderPlan(draft,false);result=draft;}else if(call.name==='create_plan_document')result=await generatePlanDocument(call.args?.planId);else if(call.name==='save_recovery_plan')result=await savePlan(call.args?.confirmed===true);else if(call.name==='get_plan_progress')result=await api('/api/plan/progress',call.args||{});else if(call.name==='get_recovery_plan')result=await api('/api/plans');else throw Error('Unknown tool');return {id:call.id,name:call.name,response:{result:toolResultForVoice(call.name,result)}};}catch(e){return {id:call.id,name:call.name,response:{error:e.message}};}}
 async function startLive(){
  const gen=generation;
  const transcriptGuard=new TranscriptGuard();
@@ -65,7 +76,7 @@ async function startLive(){
  if(!active||gen!==generation)return;
  const socket=new WebSocket('wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token='+encodeURIComponent(config.token));
  ws=socket;
- let pendingTools=0,flushCapturedInput=()=>{},serverError='',replyText='',ready=false,grounding=null,researchText='',sellerQuestion='Live conversation research';
+ let pendingTools=0,flushCapturedInput=()=>{},resumeAfterReply=()=>{},serverError='',replyText='',ready=false,grounding=null,researchText='',sellerQuestion='Live conversation research';
  const timeout=setTimeout(()=>{if(!ready&&ws===socket&&active){serverError='Gemini did not finish connecting within 20 seconds.';socket.close();}},20000);
  socket.onopen=()=>socket.send(JSON.stringify({setup:liveSetup(config,$('language').value)}));
  socket.onmessage=async e=>{
@@ -85,17 +96,55 @@ async function startLive(){
     const canSend=()=>active&&ws===socket&&socket.readyState===1&&!pendingTools&&socket.bufferedAmount<32768;
     const sendFrame=bytes=>socket.send(JSON.stringify({realtimeInput:{audio:{mimeType:'audio/pcm;rate=16000',data:base64(bytes)}}}));
     flushCapturedInput=()=>{if(!pendingTools){if(frameQueue.bytes>12800)frameQueue.trimQuietEdges();frameQueue.drain(sendFrame,canSend);}};
+    let micPaused=false,voicedMs=0,quietMs=0;
+    const finishSpeaking=$('finishSpeaking');
+    function resumeMic(){
+     micPaused=false;
+     finishSpeaking.textContent='Done speaking';
+     $('microphoneStatus').textContent='Microphone active';
+    }
+    resumeAfterReply=()=>{
+     voicedMs=0;
+     quietMs=0;
+     if(micPaused)resumeMic();
+    };
+    finishSpeaking.hidden=false;
+    function finishTurn(manual=false){
+     if(micPaused||!active||ws!==socket||socket.readyState!==1)return;
+     flushCapturedInput();
+     if(pendingTools||frameQueue.bytes){
+      if(manual)$('microphoneStatus').textContent='Sending queued audio. Try again in a moment.';
+      return;
+     }
+     micPaused=true;
+     clearTimeout(microphoneTimer);
+     socket.send(JSON.stringify({realtimeInput:{audioStreamEnd:true}}));
+     finishSpeaking.textContent='Resume microphone';
+     $('microphoneStatus').textContent='Microphone paused while Asha replies';
+     status('Preparing response');
+     if(!awaitingReply)trackReplyWait();
+    }
+    finishSpeaking.onclick=()=>{
+     if(micPaused)resumeMic();
+     else finishTurn(true);
+    };
     const onFrame=({buffer,rms})=>{
+     if(micPaused)return;
      if(!active||ws!==socket||gen!==generation)return;
      const voiced=rms>0.02;
+     const frameMs=buffer.byteLength/32;
+     if(voiced){voicedMs+=frameMs;quietMs=0;}
+     else if(voicedMs){quietMs+=frameMs;if(voicedMs<120&&quietMs>=250){voicedMs=0;quietMs=0;}}
      if(voiced){
       $('microphoneStatus').textContent=pendingTools?'Hearing you · retaining input during lookup':'Hearing you';
       clearTimeout(microphoneTimer);microphoneTimer=setTimeout(()=>{if(active){$('microphoneStatus').textContent='Microphone active';if(awaitingReply&&!playback.length&&!pendingTools)status('Understanding your request');}},500);
-      if(!playback.length){responseClock=performance.now();awaitingReply=true;if(!pendingTools)status('Listening to you');}
+      if(!playback.length){trackReplyWait();if(!pendingTools)status('Listening to you');}
      }
      // Use a much lower threshold for retention than for the UI indicator,
      // so quiet speech is preserved when trimming a lookup backlog.
      frameQueue.push(new Uint8Array(buffer),rms>0.001);flushCapturedInput();
+     // Give Gemini's 500 ms detector the first chance to end the turn.
+     if(voicedMs>=120&&quietMs>=750&&!playback.length&&!pendingTools&&awaitingReply)finishTurn();
     };
     source=audio.createMediaStreamSource(stream);
     if(audio.audioWorklet&&window.AudioWorkletNode){
@@ -140,12 +189,13 @@ async function startLive(){
    }
    for(const p of sc?.modelTurn?.parts||[]){
     if(p.inlineData?.data&&active&&audio){
-     if(awaitingReply&&responseClock){$('replyTiming').textContent='Reply started after approximately '+((performance.now()-responseClock)/1000).toFixed(1)+' s';awaitingReply=false;}
+     if(awaitingReply&&responseClock){clearTimeout(replyWaitTimer);$('replyTiming').textContent='Reply started after approximately '+((performance.now()-responseClock)/1000).toFixed(1)+' s';awaitingReply=false;}
      playAudio(p.inlineData.data,Number(p.inlineData.mimeType?.match(/rate=(\d+)/)?.[1]||24000));
     }
    }
    if(sc?.groundingMetadata){grounding=sc.groundingMetadata;$('researchStatus').textContent='Research for your question received from Google Search';}
    if(sc?.turnComplete){
+    resumeAfterReply();
     transcriptGuard.reset();
     modelTurnComplete=true;if(!playback.length)status('Listening to you');window.dispatchEvent(new Event('kam:turn-complete'));
     replyText='';spokenInputText='';researchInterpretation=null;
@@ -154,7 +204,7 @@ async function startLive(){
      researchWrites=researchWrites.catch(()=>{}).then(async()=>{
       const result=await api('/api/research/record',record);
       if(gen===generation){if(result.grounded){researchIds.push(result.id);if(draft&&!saved){draft.researchIds=[...researchIds];draft.research=[...(draft.research||[]),result];}}renderResearch(result);}
-     }).catch(e=>{$('researchStatus').textContent='Research source display failed: '+e.message;});
+     }).catch(e=>{if(gen===generation)$('researchStatus').textContent='Research source display failed: '+e.message;});
     }
     grounding=null;researchText='';
    }
@@ -191,13 +241,19 @@ async function startCall(){
  try{await startLive();}catch(e){endCall();error(e);}
 }
 function releaseLive(){
+ const finishSpeaking=$('finishSpeaking');
+ finishSpeaking.hidden=true;
+ finishSpeaking.textContent='Done speaking';
+ finishSpeaking.onclick=null;
+ clearTimeout(replyWaitTimer);
+ awaitingReply=false;
  clearTimeout(microphoneTimer);resetMicrophoneQueue?.();resetMicrophoneQueue=null;$('microphoneStatus').textContent='Microphone off';
  stopSpeech();if(ws){ws.onclose=null;ws.close();ws=null;}
  if(processor?.port)processor.port.onmessage=null;processor?.disconnect();source?.disconnect();processor=null;source=null;
  stream?.getTracks().forEach(t=>t.stop());stream=null;
  if(audio){audio.close().catch(()=>{});audio=null;}
 }
-function endCall(){active=false;generation++;clearTimeout(reconnectTimer);reconnectTimer=null;releaseLive();$('start').hidden=false;$('end').hidden=true;$('interrupt').hidden=true;$('mode').disabled=false;$('language').disabled=false;updateResearchButton();status('Call ended');}
+function endCall(){requestedResearch=null;active=false;generation++;clearTimeout(reconnectTimer);reconnectTimer=null;releaseLive();$('start').hidden=false;$('end').hidden=true;$('interrupt').hidden=true;$('mode').disabled=false;$('language').disabled=false;updateResearchButton();status('Call ended');}
 $('start').onclick=startCall;$('end').onclick=endCall;$('interrupt').onclick=()=>{stopSpeech();status('Listening · speak to interrupt');};
 $('textForm').onsubmit=e=>{e.preventDefault();const t=$('textInput').value.trim();if(!t)return;if(!active){error('Start a call first.');return;}$('textInput').value='';stopSpeech();handleText(t).catch(error);};
 $('download').onclick=()=>{if(!saved)return;const url=URL.createObjectURL(new Blob([JSON.stringify(saved,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='seller-recovery-plan.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
@@ -228,6 +284,11 @@ function renderResearch(result,{captureInterpretation=false}={}){
   const text=document.createElement('span'),title=document.createElement('strong'),domain=document.createElement('small'),arrow=document.createElement('span');title.textContent=source.title;let host='Open referenced website';try{const parsed=new URL(source.url);if(!parsed.hostname.includes('vertexaisearch'))host=parsed.hostname.replace(/^www\./,'');}catch{}domain.textContent=host;arrow.textContent='↗';arrow.className='source-arrow';arrow.setAttribute('aria-hidden','true');text.append(title,domain);a.append(text,arrow);sourceList.append(a);
  }
  if(extract)card.append(extract);
+ if(result.searchQueries?.length){
+  const queries=document.createElement('p');
+  queries.textContent='Search queries: '+result.searchQueries.join(' · ');
+  card.append(queries);
+ }
  if(result.searchEntryPoint){const frame=document.createElement('iframe');frame.title='Google Search suggestions';frame.setAttribute('sandbox','allow-popups allow-popups-to-escape-sandbox');frame.srcdoc='<base target="_blank">'+result.searchEntryPoint;card.append(frame);}
  const note=document.createElement('small');note.textContent=result.limitations;card.append(note);
  $('researchResults').prepend(card);
@@ -259,7 +320,7 @@ $('researchRequest').onclick=()=>{
  if(!active||!lastSellerQuery.trim())return;
  const query=lastSellerQuery;
  $('researchStatus').textContent='Research requested for your latest question…';
- handleText('Find relevant published research or case studies for my question: '+query+' Explain what applies to my situation and its limits, show the available sources on screen, and tell me when the research has been shared.',{trackQuery:false}).catch(error);
+ handleText('Find relevant published research or case studies for my question: '+query+' Explain what applies to my situation and its limits, show the available sources on screen, and only say it was shared if the source tool confirms it.',{trackQuery:false}).catch(e=>{requestedResearch=null;$('researchStatus').textContent='Could not request research.';error(e);});
 };
 
 function clearSharedResearch(){
