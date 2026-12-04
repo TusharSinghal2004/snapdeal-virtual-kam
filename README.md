@@ -15,7 +15,7 @@ Open http://localhost:3000 and click Start voice call. No package installation i
 
 ## Open-ended conversation
 
-Asha can chat about everyday topics as well as seller questions. **Reply language** defaults to English, even if you speak Hindi. Select **Hindi / Hinglish** for Hindi replies or **Match my language** to switch with the conversation. Ask explicitly for a translation when you want one. Gemini generates the live transcripts, so recognition and language choice can still vary.
+Asha can chat about everyday topics as well as seller questions. **Reply language** defaults to English, even if you speak Hindi. Select **Hindi / Hinglish** for Hindi replies or **Match my language** to switch with the conversation. Ask explicitly for a translation when you want one. **Spoken input language** separately defaults to English and gives Gemini a transcription hint. Use Hindi or automatic detection for mixed speech as appropriate. Gemini generates the live transcripts, so recognition and language choice can still vary.
 
 There is no scripted interview, keyword router or predefined action template. The model decides which question to ask, whether more information is needed, when to search, and which actions fit the seller constraints. Instructions enforce evidence, concise speech and approval rules, rather than a conversation sequence.
 
@@ -73,7 +73,7 @@ Reviews persist with the plan and appear in export/history. Discuss this plan wi
 
 ## Response latency
 
-The live session uses a 400 ms speech-end silence threshold and 40 ms PCM packets captured on an AudioWorklet thread (2048-frame fallback buffers) with an interactive audio context. Brief ordinary answers do not trigger research; new external claims and final researched recommendations still do. Previously read public pages are reused for 10 minutes (retrieval timestamps remain visible), and duplicate full research payloads are omitted from voice tool responses. Original evidence remains in the interface and saved plan. Search, remote page downloads and provider load can still add latency. No fixed response-time guarantee is made.
+The live session uses a 500 ms speech-end silence threshold and 40 ms PCM packets captured on an AudioWorklet thread (2048-frame fallback buffers) with an interactive audio context. Brief ordinary answers do not trigger research; new external claims and final researched recommendations still do. Previously read public pages are reused for 10 minutes (retrieval timestamps remain visible), and duplicate full research payloads are omitted from voice tool responses. Original evidence remains in the interface and saved plan. Search, remote page downloads and provider load can still add latency. No fixed response-time guarantee is made.
 
 ## Word plan documents
 

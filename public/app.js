@@ -53,7 +53,7 @@ async function startLive(){
  ws=socket;
  let pendingTools=0,flushCapturedInput=()=>{},serverError='',replyText='',ready=false,grounding=null,researchText='',sellerQuestion='Live conversation research';
  const timeout=setTimeout(()=>{if(!ready&&ws===socket&&active){serverError='Gemini did not finish connecting within 20 seconds.';socket.close();}},20000);
- socket.onopen=()=>socket.send(JSON.stringify({setup:liveSetup(config,$('language').value)}));
+ socket.onopen=()=>socket.send(JSON.stringify({setup:liveSetup(config,$('language').value,$('transcriptLanguage').value)}));
  socket.onmessage=async e=>{
   try{
    if(!active||ws!==socket||gen!==generation)return;
@@ -161,7 +161,7 @@ async function startCall(){
  if(active)return;
  $('error').textContent='';active=true;generation++;reconnectAttempts=0;allowActionTools=true;awaitingReply=false;responseClock=0;$('replyTiming').textContent='';if(!draft&&!saved){researchIds=[];researchWrites=Promise.resolve();clearSharedResearch();$('researchStatus').textContent='Asha can search for relevant evidence as you talk.';}
  $('start').hidden=true;$('end').hidden=false;$('interrupt').hidden=false;
- $('mode').disabled=true;$('language').disabled=true;updateResearchButton();
+ $('mode').disabled=true;$('language').disabled=true;$('transcriptLanguage').disabled=true;updateResearchButton();
  $('callHint').textContent='Ask naturally. Asha can investigate and research your problem.';
  try{await startLive();}catch(e){endCall();error(e);}
 }
@@ -172,7 +172,7 @@ function releaseLive(){
  stream?.getTracks().forEach(t=>t.stop());stream=null;
  if(audio){audio.close().catch(()=>{});audio=null;}
 }
-function endCall(){active=false;generation++;clearTimeout(reconnectTimer);reconnectTimer=null;releaseLive();$('start').hidden=false;$('end').hidden=true;$('interrupt').hidden=true;$('mode').disabled=false;$('language').disabled=false;updateResearchButton();status('Call ended');}
+function endCall(){active=false;generation++;clearTimeout(reconnectTimer);reconnectTimer=null;releaseLive();$('start').hidden=false;$('end').hidden=true;$('interrupt').hidden=true;$('mode').disabled=false;$('language').disabled=false;$('transcriptLanguage').disabled=false;updateResearchButton();status('Call ended');}
 $('start').onclick=startCall;$('end').onclick=endCall;$('interrupt').onclick=()=>{stopSpeech();status('Listening · speak to interrupt');};
 $('textForm').onsubmit=e=>{e.preventDefault();const t=$('textInput').value.trim();if(!t)return;if(!active){error('Start a call first.');return;}$('textInput').value='';stopSpeech();handleText(t).catch(error);};
 $('download').onclick=()=>{if(!saved)return;const url=URL.createObjectURL(new Blob([JSON.stringify(saved,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='seller-recovery-plan.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
