@@ -6,14 +6,20 @@ import {createSpeaker} from './speech.js';
 let pendingCallPrompt=null,documentUrl=null,reconnectAttempts=0,reconnectTimer=null;
 let responseClock=0,awaitingReply=false,allowActionTools=true,modelTurnComplete=true;
 let replyWaitTimer=null;
+let articleLookup=null,turnTiming=null;
+const timings=[];
+window.getAshaTimings=()=>timings.map(entry=>({...entry}));
 const conversation=[];
 let lastSellerQuery='',spokenInputText='',researchInterpretation=null;
 let microphoneTimer=null,resetMicrophoneQueue=null;
 let requestedResearch=null;
 let researchIds=[],researchWrites=Promise.resolve();
 const $=id=>document.getElementById(id);
-function trackReplyWait(){
- if(!awaitingReply)$('replyTiming').textContent='';
+function trackReplyWait(input='voice'){
+ if(!awaitingReply||input==='typed'){
+  $('replyTiming').textContent='';
+  turnTiming={input,startedAt:performance.now(),transcriptAt:null,toolMs:0,toolCalls:0};
+ }
  responseClock=performance.now();
  awaitingReply=true;
  clearTimeout(replyWaitTimer);
@@ -30,13 +36,20 @@ async function api(path,body,{signal}={}){
  return data;
 }
 async function readSourceForCall(args){
+ const lookup=new AbortController();
+ articleLookup=lookup;
+ $('skipResearch').hidden=false;
  try{
-  return await api('/api/research/read',args,{signal:AbortSignal.timeout(5000)});
+  return await api('/api/research/read',args,{signal:AbortSignal.any([lookup.signal,AbortSignal.timeout(5000)])});
  }catch(error){
+  if(lookup.signal.aborted)throw Error('The article lookup was skipped. Continue with available evidence and say the article was not read.');
   if(error.name==='TimeoutError')throw Error('The article took too long to load. Say it could not be read and use only evidence already available.');
   throw error;
+ }finally{
+  if(articleLookup===lookup){articleLookup=null;$('skipResearch').hidden=true;}
  }
 }
+$('skipResearch').onclick=()=>articleLookup?.abort();
 function status(s){$('connection').textContent=s;$('orb').classList.toggle('active',active);$('connection').classList.toggle('processing',/Understanding|Preparing|Checking|Reading|Research/i.test(s));}
 function error(e){$('error').textContent=e.message||String(e);}
 function transcript(who,text,fragment=false){
@@ -56,7 +69,7 @@ async function handleText(text,{trackQuery=true}={}){
  if(!active)return;
  if(ws?.readyState!==1){error('Wait for the live connection before sending a message.');return;}
  if(trackQuery)lastSellerQuery=text;spokenInputText='';researchInterpretation=null;updateResearchButton();
- allowActionTools=true;transcript('You',text);$('error').textContent='';status('Understanding your request');trackReplyWait();
+ allowActionTools=true;transcript('You',text);$('error').textContent='';status('Understanding your request');trackReplyWait('typed');
  ws.send(JSON.stringify({clientContent:{turns:[{role:'user',parts:[{text}]}],turnComplete:true}}));
 }
 function renderPlan(plan,isSaved){clearDocument();$('recoveryAccordion').open=!isSaved;$('planActionCount').textContent=plan.actions.length+' actions';$('wordDocument').disabled=false;$('plan').replaceChildren();$('planState').textContent=isSaved?'Saved · agreed':'Draft · awaiting agreement';const summary=document.createElement('p');summary.className='plan-summary';summary.textContent=plan.summary;$('plan').append(summary);for(const [i,a] of plan.actions.entries()){const el=document.createElement('article');el.className='action';const h=document.createElement('h3');h.textContent=`0${i+1}  ${a.title}`;const p=document.createElement('p');p.textContent=a.detail;const meta=document.createElement('small');meta.textContent=`${a.owner} · ${a.due}`;const measure=document.createElement('p');measure.textContent='Measure: '+a.measure;el.append(h,p,meta,measure);$('plan').append(el);}const note=document.createElement('p');note.className='saved-note';note.textContent=isSaved?'✓ Saved locally · Follow-up '+plan.followup+' · No automatic calls or Snapdeal changes.':'Draft only. The seller must agree before this plan is saved.';$('plan').append(note);if(!isSaved){const buttons=document.createElement('div');buttons.className='draft-approval';const b=document.createElement('button');b.className='primary';b.textContent='I agree · Save plan';b.onclick=()=>savePlan(true).catch(error);buttons.append(b);$('plan').append(buttons);}$('download').disabled=!isSaved;if(isSaved)renderProgress($('progressPanel'),plan,{onSave:async input=>{saved=await api('/api/plan/review',input);renderPlan(saved,true);},onDiscuss:async planId=>{const prompt='Please use get_plan_progress for plan '+planId+' and help me review its completed actions and actual recorded metrics. Tell me what the evidence supports and what we should do next.';if(active){await handleText(prompt);}else{pendingCallPrompt=prompt;await startCall();}}});else $('progressPanel').hidden=true;}
@@ -76,7 +89,7 @@ async function startLive(){
  if(!active||gen!==generation)return;
  const socket=new WebSocket('wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token='+encodeURIComponent(config.token));
  ws=socket;
- let pendingTools=0,flushCapturedInput=()=>{},resumeAfterReply=()=>{},serverError='',replyText='',ready=false,grounding=null,researchText='',sellerQuestion='Live conversation research';
+ let pendingTools=0,flushCapturedInput=()=>{},serverError='',replyText='',ready=false,grounding=null,researchText='',sellerQuestion='Live conversation research';
  const timeout=setTimeout(()=>{if(!ready&&ws===socket&&active){serverError='Gemini did not finish connecting within 20 seconds.';socket.close();}},20000);
  socket.onopen=()=>socket.send(JSON.stringify({setup:liveSetup(config,$('language').value)}));
  socket.onmessage=async e=>{
@@ -96,45 +109,9 @@ async function startLive(){
     const canSend=()=>active&&ws===socket&&socket.readyState===1&&!pendingTools&&socket.bufferedAmount<32768;
     const sendFrame=bytes=>socket.send(JSON.stringify({realtimeInput:{audio:{mimeType:'audio/pcm;rate=16000',data:base64(bytes)}}}));
     flushCapturedInput=()=>{if(!pendingTools){if(frameQueue.bytes>12800)frameQueue.trimQuietEdges();frameQueue.drain(sendFrame,canSend);}};
-    let micPaused=false,voicedMs=0,quietMs=0;
-    const finishSpeaking=$('finishSpeaking');
-    function resumeMic(){
-     micPaused=false;
-     finishSpeaking.textContent='Done speaking';
-     $('microphoneStatus').textContent='Microphone active';
-    }
-    resumeAfterReply=()=>{
-     voicedMs=0;
-     quietMs=0;
-     if(micPaused)resumeMic();
-    };
-    finishSpeaking.hidden=false;
-    function finishTurn(manual=false){
-     if(micPaused||!active||ws!==socket||socket.readyState!==1)return;
-     flushCapturedInput();
-     if(pendingTools||frameQueue.bytes){
-      if(manual)$('microphoneStatus').textContent='Sending queued audio. Try again in a moment.';
-      return;
-     }
-     micPaused=true;
-     clearTimeout(microphoneTimer);
-     socket.send(JSON.stringify({realtimeInput:{audioStreamEnd:true}}));
-     finishSpeaking.textContent='Resume microphone';
-     $('microphoneStatus').textContent='Microphone paused while Asha replies';
-     status('Preparing response');
-     if(!awaitingReply)trackReplyWait();
-    }
-    finishSpeaking.onclick=()=>{
-     if(micPaused)resumeMic();
-     else finishTurn(true);
-    };
     const onFrame=({buffer,rms})=>{
-     if(micPaused)return;
      if(!active||ws!==socket||gen!==generation)return;
      const voiced=rms>0.02;
-     const frameMs=buffer.byteLength/32;
-     if(voiced){voicedMs+=frameMs;quietMs=0;}
-     else if(voicedMs){quietMs+=frameMs;if(voicedMs<120&&quietMs>=250){voicedMs=0;quietMs=0;}}
      if(voiced){
       $('microphoneStatus').textContent=pendingTools?'Hearing you · retaining input during lookup':'Hearing you';
       clearTimeout(microphoneTimer);microphoneTimer=setTimeout(()=>{if(active){$('microphoneStatus').textContent='Microphone active';if(awaitingReply&&!playback.length&&!pendingTools)status('Understanding your request');}},500);
@@ -143,8 +120,6 @@ async function startLive(){
      // Use a much lower threshold for retention than for the UI indicator,
      // so quiet speech is preserved when trimming a lookup backlog.
      frameQueue.push(new Uint8Array(buffer),rms>0.001);flushCapturedInput();
-     // Give Gemini's 500 ms detector the first chance to end the turn.
-     if(voicedMs>=120&&quietMs>=750&&!playback.length&&!pendingTools&&awaitingReply)finishTurn();
     };
     source=audio.createMediaStreamSource(stream);
     if(audio.audioWorklet&&window.AudioWorkletNode){
@@ -162,16 +137,19 @@ async function startLive(){
     socket.send(JSON.stringify({clientContent:{turns:[{role:'user',parts:[{text:pendingCallPrompt||'Say a quick hello and let me pick the topic.'}]}],turnComplete:true}}));pendingCallPrompt=null;
    }
    if(msg.toolCall){
+    const toolStart=performance.now(),timing=turnTiming;
+    if(timing)timing.toolCalls+=(msg.toolCall.functionCalls||[]).length;
     pendingTools++;modelTurnComplete=false;status('Checking seller information');$('microphoneStatus').textContent='Microphone active · input retained during lookup';
     try{
      const responses=[];
      for(const call of msg.toolCall.functionCalls||[])responses.push(await toolCall(call));
      if(active&&ws===socket&&socket.readyState===1)socket.send(JSON.stringify({toolResponse:{functionResponses:responses}}));
-    }finally{pendingTools--;flushCapturedInput();if(active&&ws===socket)$('microphoneStatus').textContent='Microphone active';}
+    }finally{if(timing)timing.toolMs+=performance.now()-toolStart;pendingTools--;flushCapturedInput();if(active&&ws===socket)$('microphoneStatus').textContent='Microphone active';}
    }
    const sc=msg.serverContent;
    if(sc?.interrupted){stopSpeech();replyText='';researchInterpretation=null;}
    const inputText=sc?.inputTranscription?.text;
+   if(inputText&&turnTiming&&turnTiming.transcriptAt===null)turnTiming.transcriptAt=performance.now();
    if(inputText&&hasNonLatinLetters(inputText)){
     $('transcriptStatus').textContent='Part of your speech could not be captioned in English. Repeat it or type it if needed.';
    }else if(inputText){
@@ -189,13 +167,22 @@ async function startLive(){
    }
    for(const p of sc?.modelTurn?.parts||[]){
     if(p.inlineData?.data&&active&&audio){
-     if(awaitingReply&&responseClock){clearTimeout(replyWaitTimer);$('replyTiming').textContent='Reply started after approximately '+((performance.now()-responseClock)/1000).toFixed(1)+' s';awaitingReply=false;}
+     if(awaitingReply&&responseClock){
+      clearTimeout(replyWaitTimer);
+      const elapsed=performance.now()-responseClock;
+      $('replyTiming').textContent='Reply started after approximately '+(elapsed/1000).toFixed(1)+' s';
+      if(turnTiming){
+       const {input,startedAt,transcriptAt,toolMs,toolCalls}=turnTiming;
+       timings.push({turn:timings.length+1,input,firstAudioMs:Math.round(elapsed),firstTranscriptFromInputStartMs:transcriptAt===null?null:Math.round(transcriptAt-startedAt),toolMs:Math.round(toolMs),toolCalls});
+       turnTiming=null;
+      }
+      awaitingReply=false;
+     }
      playAudio(p.inlineData.data,Number(p.inlineData.mimeType?.match(/rate=(\d+)/)?.[1]||24000));
     }
    }
    if(sc?.groundingMetadata){grounding=sc.groundingMetadata;$('researchStatus').textContent='Research for your question received from Google Search';}
    if(sc?.turnComplete){
-    resumeAfterReply();
     transcriptGuard.reset();
     modelTurnComplete=true;if(!playback.length)status('Listening to you');window.dispatchEvent(new Event('kam:turn-complete'));
     replyText='';spokenInputText='';researchInterpretation=null;
@@ -241,10 +228,8 @@ async function startCall(){
  try{await startLive();}catch(e){endCall();error(e);}
 }
 function releaseLive(){
- const finishSpeaking=$('finishSpeaking');
- finishSpeaking.hidden=true;
- finishSpeaking.textContent='Done speaking';
- finishSpeaking.onclick=null;
+ articleLookup?.abort();
+ turnTiming=null;
  clearTimeout(replyWaitTimer);
  awaitingReply=false;
  clearTimeout(microphoneTimer);resetMicrophoneQueue?.();resetMicrophoneQueue=null;$('microphoneStatus').textContent='Microphone off';

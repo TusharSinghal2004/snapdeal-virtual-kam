@@ -9,8 +9,8 @@ import assert from 'node:assert/strict';
 const temp=await mkdtemp(join(tmpdir(),'kam-final-qa-'));
 const dataFile=join(temp,'plans.json'),base='http://127.0.0.1:3109';
 const clips={
- concern:'My sales are down. I have stock in my warehouse but the listings were not updated, and orders are being dispatched late. Please check my numbers and draft a two-action recovery plan. Do not save it yet.',
- clarify:'Prioritise the best sellers with inventory sync problems and overdue dispatches. Those are the two actions I want to take. Please draft them now.',
+ concern:'Please draft a recovery plan for inaccurate inventory listings and late dispatches.',
+ clarify:'Draft two actions now: update best seller stock and clear overdue dispatches.',
  approval:'Yes, I agree to these actions. Please save this plan now.',
  document:'Please create a downloadable Word document of this saved plan.'
 };
