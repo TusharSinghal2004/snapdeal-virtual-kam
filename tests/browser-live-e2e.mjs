@@ -8,7 +8,9 @@ import assert from 'node:assert/strict';
 
 const temp=await mkdtemp(join(tmpdir(),'kam-final-qa-'));
 const dataFile=join(temp,'plans.json'),base='http://127.0.0.1:3109';
+const latencyTurns=process.argv.includes('--latency')?12:0;
 const clips={
+ ...(latencyTurns?{latency:'Please say hello in one short sentence.'}:{}),
  concern:'Please draft a recovery plan for inaccurate inventory listings and late dispatches.',
  clarify:'Draft two actions now: update best seller stock and clear overdue dispatches.',
  approval:'Yes, I agree to these actions. Please save this plan now.',
@@ -41,6 +43,20 @@ try{
  const state=()=>evaluate(`({status:document.getElementById('connection').textContent,last:document.getElementById('transcript').lastElementChild?.textContent||'',role:document.getElementById('transcript').lastElementChild?.firstElementChild?.textContent||'',plan:document.getElementById('planState').textContent,documentReady:Boolean(document.querySelector('#documentReady a')),error:document.getElementById('error').textContent,microphone:document.getElementById('microphoneStatus').textContent,turnCount:window.qaTurnCount,requests:window.qaRequests})`);
  async function waitForReply(timeoutMs=60000,afterTurn=0){let stable='',since=0;const start=Date.now();while(Date.now()-start<timeoutMs){const s=await state();if(s.error&&!/Reconnecting/.test(s.error))throw Error(s.error);if(s.role==='Asha'&&s.last.length>8&&s.status==='Listening to you'&&s.turnCount>afterTurn){if(s.last!==stable){stable=s.last;since=Date.now();}if(Date.now()-since>1700)return s;}else since=Date.now();await pause(300);}throw Error('Voice reply timed out: '+JSON.stringify(await state()));}
  await evaluate('document.getElementById("start").click()');await waitForReply(30000);console.log('Browser call connected with real AudioWorklet capture.');
+ if(latencyTurns){
+  for(let turn=1;turn<=latencyTurns;turn++){
+   const before=(await state()).turnCount;
+   const beforeTiming=await evaluate('getAshaTimings().length');
+   const spokenAt=Date.now();
+   const duration=await evaluate('qaSpeak("latency")',true);
+   await waitForReply(60000,before);
+   const timing=await evaluate(`getAshaTimings().slice(${beforeTiming}).find(entry=>entry.input==='voice')`);
+   assert.ok(timing,'No new voice timing was recorded for trial '+turn);
+   console.log(JSON.stringify({trial:turn,clipMs:Math.round(duration*1000),trialElapsedMs:Date.now()-spokenAt,...timing}));
+  }
+  await evaluate('document.getElementById("end").click()');
+  await evaluate('qaContext.close()',true);
+ }else{
  let before=(await state()).turnCount;await evaluate('qaSpeak("concern")',true);let s=await waitForReply(60000,before);
  if(!s.plan.startsWith('Draft')){console.log('Agent requested clarification; supplying the remaining test context.');before=(await state()).turnCount;await evaluate('qaSpeak("clarify")',true);s=await waitForReply(60000,before);}
  assert.ok(s.plan.startsWith('Draft'),'Agent did not prepare a draft: '+JSON.stringify(s));console.log('Spoken concern produced an original draft.');
@@ -51,6 +67,7 @@ try{
  await evaluate('document.getElementById("end").click()');
  await evaluate('qaContext.close()',true);
  console.log('PASS: real browser audio concern → draft → spoken approval → saved plan → Word download. Synthetic speech was used; human microphone sign-off remains required.');
+ }
 }finally{
  if(call)try{await call('Browser.close');}catch{}socket?.close();browser?.kill();server?.kill();
  for(const name of Object.keys(clips))await rm(join(temp,name+'.wav'),{force:true});await rm(dataFile,{force:true});await rm(dataFile+'.tmp',{force:true});await rmdir(temp).catch(()=>{});

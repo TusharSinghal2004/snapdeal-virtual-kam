@@ -91,4 +91,8 @@ The submission archive is produced from an explicit source-file allowlist; it ex
 
 For the full Windows Chrome audio integration check, run `npm run test:browser`. It uses local synthetic speech and an isolated database, and may fail when the upstream preview voice model disconnects. See docs/VALIDATION.md for the observed successes and remaining limits; a final human recording is still required.
 
+Run `npm run test:browser -- --latency` to repeat the same short spoken prompt for up to 12 turns in one Gemini session. It reports approximate time to first audio, first transcript timing and application tool wait for each reply. This uses Gemini quota and synthetic speech.
+
+The browser keeps listening between turns. After sending roughly 800 ms of quiet audio, it signals the end of that audio stream and stops uploading idle frames. When sound returns, it sends up to 200 ms of preceding audio before the new audio so the start of speech is retained.
+
 The research section stays open. After asking a business question, use Ask Asha for relevant research if you want a specific evidence check. Findings are labelled with the full question, and the interface announces when source-backed research or search suggestions are shared. The source-reading tool tells the model that sharing succeeded only after the card is rendered. Initial account data is included in the session to avoid a redundant metrics lookup. Understanding and research states are visible while the model works; these indicators do not guarantee a particular response time.

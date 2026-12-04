@@ -108,7 +108,17 @@ async function startLive(){
     resetMicrophoneQueue=()=>frameQueue.clear();
     const canSend=()=>active&&ws===socket&&socket.readyState===1&&!pendingTools&&socket.bufferedAmount<32768;
     const sendFrame=bytes=>socket.send(JSON.stringify({realtimeInput:{audio:{mimeType:'audio/pcm;rate=16000',data:base64(bytes)}}}));
-    flushCapturedInput=()=>{if(!pendingTools){if(frameQueue.bytes>12800)frameQueue.trimQuietEdges();frameQueue.drain(sendFrame,canSend);}};
+    let trailingSilenceBytes=0,streamEnding=false;
+    flushCapturedInput=()=>{
+     if(pendingTools)return;
+     if(frameQueue.bytes>12800)frameQueue.trimQuietEdges();
+     frameQueue.drain(sendFrame,canSend);
+     if(streamEnding&&!frameQueue.bytes&&canSend()){
+      socket.send(JSON.stringify({realtimeInput:{audioStreamEnd:true}}));
+      streamEnding=false;
+     }
+    };
+    const preRoll=new MicrophoneQueue({maxBytes:6400});
     const onFrame=({buffer,rms})=>{
      if(!active||ws!==socket||gen!==generation)return;
      const voiced=rms>0.02;
@@ -119,7 +129,22 @@ async function startLive(){
      }
      // Use a much lower threshold for retention than for the UI indicator,
      // so quiet speech is preserved when trimming a lookup backlog.
-     frameQueue.push(new Uint8Array(buffer),rms>0.001);flushCapturedInput();
+     const bytes=new Uint8Array(buffer);
+     const hasSignal=rms>0.001;
+     if(hasSignal){
+      streamEnding=false;
+      preRoll.drain(frame=>frameQueue.push(frame),()=>true);
+      // 800 ms of 16 kHz mono PCM gives server turn detection room to finish.
+      trailingSilenceBytes=25600;
+      frameQueue.push(bytes,true);
+     }else if(trailingSilenceBytes>0){
+      trailingSilenceBytes-=bytes.byteLength;
+      frameQueue.push(bytes);
+      if(trailingSilenceBytes<=0)streamEnding=true;
+     }else{
+      preRoll.push(bytes);
+     }
+     flushCapturedInput();
     };
     source=audio.createMediaStreamSource(stream);
     if(audio.audioWorklet&&window.AudioWorkletNode){
