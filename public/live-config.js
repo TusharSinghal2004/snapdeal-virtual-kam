@@ -16,7 +16,7 @@ export function liveSetup(config,language='en-IN'){
  // Zero was accepted in live trials with 2.5. Newer Live models use different controls.
  if(config.model.startsWith('gemini-2.5-flash-native-audio'))generationConfig.thinkingConfig={thinkingBudget:0};
  return {model:'models/'+config.model,generationConfig,
-  realtimeInputConfig:{automaticActivityDetection:{disabled:false,startOfSpeechSensitivity:'START_SENSITIVITY_HIGH',endOfSpeechSensitivity:'END_SENSITIVITY_HIGH',prefixPaddingMs:40,silenceDurationMs:500}},
+  realtimeInputConfig:{automaticActivityDetection:{disabled:false,startOfSpeechSensitivity:'START_SENSITIVITY_HIGH',endOfSpeechSensitivity:'END_SENSITIVITY_HIGH',prefixPaddingMs:40,silenceDurationMs:650}},
   systemInstruction:{parts:[{text:(languageInstructions[language]??languageInstructions['en-IN'])+' Expect spoken input in English. If the audio is unclear or appears to be in another language, ask the user to repeat it in English. '+config.instruction+accountContext}]},
   tools:[{googleSearch:{}},{functionDeclarations:config.tools}],inputAudioTranscription,outputAudioTranscription:{}};
 }

@@ -9,8 +9,23 @@ import assert from 'node:assert/strict';
 const temp=await mkdtemp(join(tmpdir(),'kam-final-qa-'));
 const dataFile=join(temp,'plans.json'),base='http://127.0.0.1:3109';
 const latencyTurns=process.argv.includes('--latency')?12:0;
+const conversationLines={
+ greeting:'Hello Asha how are you doing',
+ metrics:'I just wanted to know what are the statistics of my business right now.',
+ causes:'Can you find any reason why this is happening',
+ acknowledge:'Okay.',
+ draftRequest:'Can you do that please that would help a lot.'
+};
+const mediumLines={
+ constraints:'Traffic is steady, but conversion fell. My margin is ten percent and I cannot discount. What should I try?',
+ correction:'I cannot change product photos this week, but I can update descriptions. What would you change first?',
+ revisedDraft:'Please draft a plan for that with no discounts or photo changes.',
+ topicChange:'Separate question. My returns are rising because customers say the size is wrong. What can I check first?'
+};
+const conversationTest=process.argv.includes('--medium')?mediumLines:process.argv.includes('--conversation')?conversationLines:null;
 const clips={
  ...(latencyTurns?{latency:'Please say hello in one short sentence.'}:{}),
+ ...conversationTest,
  concern:'Please draft a recovery plan for inaccurate inventory listings and late dispatches.',
  clarify:'Draft two actions now: update best seller stock and clear overdue dispatches.',
  approval:'Yes, I agree to these actions. Please save this plan now.',
@@ -64,7 +79,34 @@ try{
   await evaluate('qaContext.close()',true);
  }else{
  await evaluate('document.getElementById("start").click()');await waitForReply(30000);console.log('Browser call connected with real AudioWorklet capture.');
- if(latencyTurns){
+ if(conversationTest){
+  for(const [name,line] of Object.entries(conversationTest)){
+   let before=(await state()).turnCount;
+   const beforeTiming=await evaluate('getAshaTimings().length');
+   await evaluate(`qaSpeak(${JSON.stringify(name)})`,true);
+   let reply=await waitForReply(60000,before);
+   if(/\b(?:reconnected|connection (?:dropped|was interrupted))\b/i.test(reply.last)&&/repeat/i.test(reply.last)){
+    console.log(JSON.stringify({name,recovery:reply.last}));
+    before=reply.turnCount;
+    await evaluate(`qaSpeak(${JSON.stringify(name)})`,true);
+    reply=await waitForReply(60000,before);
+   }
+   const timing=await evaluate(`getAshaTimings().slice(${beforeTiming}).find(entry=>entry.input==='voice')`);
+   console.log(JSON.stringify({name,line,reply:reply.last,plan:reply.plan,...timing}));
+   if(name==='correction')assert.equal(reply.plan,'Not started','Advice alone must not create a draft');
+   if(name==='revisedDraft'){
+    assert.ok(reply.plan.startsWith('Draft'),'Expected a draft reflecting the revised constraints');
+    const actions=await evaluate(`[...document.querySelectorAll('#plan .action')].map(action=>action.innerText)`);
+    assert.ok(actions.length>=2&&actions.length<=3,'Expected 2–3 draft actions');
+    console.log(JSON.stringify({name:'draftActions',actions}));
+   }
+  }
+  const final=await state();
+  assert.ok(final.plan.startsWith('Draft'),'Expected an unsaved recovery plan draft');
+  assert.equal((await(await fetch(base+'/api/plans')).json()).length,0,'Drafting must not save the plan');
+  await evaluate('document.getElementById("end").click()');
+  await evaluate('qaContext.close()',true);
+ }else if(latencyTurns){
   for(let turn=1;turn<=latencyTurns;turn++){
    const before=(await state()).turnCount;
    const beforeTiming=await evaluate('getAshaTimings().length');

@@ -1,6 +1,15 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {TranscriptGuard} from '../public/transcript-guard.js';
+import {collapseRepeatedReply,TranscriptGuard} from '../public/transcript-guard.js';
+test('a repeated plan confirmation is shown once without discarding a distinct follow-up',()=>{
+ const first='I have drafted a recovery plan for you. The plan focuses on analyzing the impact of stockouts and identifying the main reasons for cancellations. You can review the detailed actions, proposed deadlines, and measures on screen.';
+ const repeated=first+first.replace('The plan focuses','The summary focuses');
+ assert.equal(collapseRepeatedReply(repeated),first);
+ const preamble='I can help with your inventory. ';
+ assert.equal(collapseRepeatedReply(preamble+repeated),preamble+first);
+ const distinct=first+first.replace('The plan focuses on analyzing the impact of stockouts and identifying the main reasons for cancellations.','Your new priority is to audit late dispatches and pause low-margin discounts.');
+ assert.equal(collapseRepeatedReply(distinct),distinct);
+});
 test('normal spoken text streams unchanged',()=>{
  const g=new TranscriptGuard();assert.deepEqual(g.push('Okay, '),{text:'Okay, ',corrupted:false});assert.equal(g.push('let us review stock.').text,'let us review stock.');
 });

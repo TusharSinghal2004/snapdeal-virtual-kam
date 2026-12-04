@@ -73,7 +73,7 @@ Reviews persist with the plan and appear in export/history. Discuss this plan wi
 
 ## Response latency
 
-The live session uses a 500 ms speech-end silence threshold and 40 ms PCM packets captured on an AudioWorklet thread (2048-frame fallback buffers) with an interactive audio context. Brief ordinary answers do not trigger research; new external claims and final researched recommendations still do. Previously read public pages are reused for 10 minutes (retrieval timestamps remain visible), and duplicate full research payloads are omitted from voice tool responses. Original evidence remains in the interface and saved plan. The voice call stops waiting for a direct article read after five seconds. Built-in Google Search and provider load can still add latency. No fixed response-time guarantee is made.
+The live session uses a 650 ms speech-end silence threshold and 40 ms PCM packets captured on an AudioWorklet thread (2048-frame fallback buffers) with an interactive audio context. Brief ordinary answers do not trigger research; new external claims and final researched recommendations still do. Previously read public pages are reused for 10 minutes (retrieval timestamps remain visible), and duplicate full research payloads are omitted from voice tool responses. Original evidence remains in the interface and saved plan. The voice call stops waiting for a direct article read after five seconds. Built-in Google Search and provider load can still add latency. No fixed response-time guarantee is made.
 
 ## Word plan documents
 
@@ -93,6 +93,8 @@ For the full Windows Chrome audio integration check, run `npm run test:browser`.
 
 Run `npm run test:browser -- --latency` to repeat the same short spoken prompt for up to 12 turns in one Gemini session. It reports approximate time to first audio, first transcript timing and application tool wait for each reply. This uses Gemini quota and synthetic speech.
 
-The browser keeps listening between turns. After sending roughly 800 ms of quiet audio, it signals the end of that audio stream and stops uploading idle frames. When sound returns, it sends up to 200 ms of preceding audio before the new audio so the start of speech is retained.
+Run `npm run test:browser -- --conversation` to replay the stockouts and cancellations conversation through an unsaved plan draft. Use `npm run test:browser -- --medium` to exercise conversion advice under pricing and photo constraints, then switch the conversation to sizing-related returns.
+
+The browser keeps listening between turns. After sending roughly one second of quiet audio, it signals the end of that audio stream and stops uploading idle frames. When sound returns, it sends up to 200 ms of preceding audio before the new audio so the start of speech is retained.
 
 The research section stays open. After asking a business question, use Ask Asha for relevant research if you want a specific evidence check. Findings are labelled with the full question, and the interface announces when source-backed research or search suggestions are shared. The source-reading tool tells the model that sharing succeeded only after the card is rendered. Initial account data is included in the session to avoid a redundant metrics lookup. Understanding and research states are visible while the model works; these indicators do not guarantee a particular response time.

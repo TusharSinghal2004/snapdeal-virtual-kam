@@ -1,5 +1,5 @@
 import {MicrophoneQueue} from './audio-queue.js';
-import {TranscriptGuard} from './transcript-guard.js';
+import {collapseRepeatedReply,TranscriptGuard} from './transcript-guard.js';
 import {hasNonLatinLetters,liveSetup,toolResultForVoice,canRecoverLiveClose} from './live-config.js';
 import {renderProgress} from './progress.js';
 import {createSpeaker} from './speech.js';
@@ -154,8 +154,8 @@ async function startLive(){
      if(hasSignal){
       streamEnding=false;
       preRoll.drain(frame=>frameQueue.push(frame),()=>true);
-      // 800 ms of 16 kHz mono PCM gives server turn detection room to finish.
-      trailingSilenceBytes=25600;
+      // One second of quiet PCM leaves room for pauses within longer requests.
+      trailingSilenceBytes=32000;
       frameQueue.push(bytes,true);
      }else if(trailingSilenceBytes>0){
       trailingSilenceBytes-=bytes.byteLength;
@@ -229,6 +229,17 @@ async function startLive(){
    if(sc?.groundingMetadata){grounding=sc.groundingMetadata;$('researchStatus').textContent='Research for your question received from Google Search';}
    if(sc?.turnComplete){
     transcriptGuard.reset();
+    const last=$('transcript').lastElementChild;
+    const displayedReply=last?.dataset.speaker==='Asha'?last.lastChild.textContent:'';
+    const uniqueReply=collapseRepeatedReply(displayedReply);
+    if(uniqueReply!==displayedReply){
+     const prior=conversation.at(-1);
+     last.lastChild.textContent=uniqueReply;
+     if(prior?.who==='Asha'&&prior.text===displayedReply)prior.text=uniqueReply;
+     $('lastReply').textContent=uniqueReply;
+     if(researchInterpretation)researchInterpretation.textContent=uniqueReply;
+     if(researchText===displayedReply)researchText=uniqueReply;
+    }
     modelTurnComplete=true;if(!playback.length)status('Listening to you');window.dispatchEvent(new Event('kam:turn-complete'));
     replyText='';spokenInputText='';researchInterpretation=null;
     if(grounding){
